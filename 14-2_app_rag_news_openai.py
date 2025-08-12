@@ -106,9 +106,58 @@ def generate_with_llm(llm: ChatOpenAI, prompt: str) -> str:
     resp = llm.invoke(prompt)
     return resp.content.strip()
 
+
 # 9) Streamlit UI 구성 -----------------------------------------------------------
 def main():
     st.set_page_config(page_title="🤖 투자 어시스턴트 (RAG)", page_icon="🤖", layout="centered")
     st.title("🤖 투자 어시스턴트 (RAG)")
 
-    # 9-1) DB 로드 및 Retriever / LLM 준비 (캐시)
+    try:
+        texts, metadatas = load_documents_from_sqlite(DB_PATH)
+    except FileNotFoundError as e:
+        st.error(str(e)); st.stop()
+
+    if "retriever" not in st.session_state:
+        st.session_state.retriever = build_ensemble_retriever(texts, metadatas)
+    if "llm" not in st.session_state:
+        st.session_state.llm = load_openai_llm("gpt-4o-mini", temperature=0.0)
+
+    if "messages" not in st.session_state:
+        st.session_state.messages = []
+
+    for msg in st.session_state.messages:
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
+
+    user_input = st.chat_input("궁금한 점을 물어보세요.")
+    if user_input:
+        st.chat_message("user").markdown(user_input)
+        st.session_state.messages.append({"role": "user", "content": user_input})
+
+        docs = search(user_input.strip(), st.session_state.retriever)
+
+        if not docs:
+            answer = "제공된 문서에서 찾지 못했습니다."
+        else:
+            prompt = build_prompt(user_input.strip(), docs)
+            answer = generate_with_llm(st.session_state.llm, prompt)
+
+        with st.chat_message("assistant"):
+            st.markdown(answer)
+        st.session_state.messages.append({"role": "assistant", "content": answer})
+
+        with st.expander("🔎 사용한 자료(검색 결과) 보기", expanded=False):
+            if not docs:
+                st.markdown("_검색 결과 없음_")
+            else:
+                for i, d in enumerate(docs, 1):
+                    m = d.metadata
+                    st.markdown(
+                        f"**[문서{i}]** (source={m.get('source')}, 기업명={m.get('기업명')}, 날짜={m.get('날짜')}, "
+                        f"카테고리={m.get('문서_카테고리')}, 이벤트={m.get('주요_이벤트')})\n\n"
+                        f"{d.page_content}"
+                    )
+
+# 10) 앱 엔트리포인트 ------------------------------------------------------------
+if __name__ == "__main__":
+    main()
